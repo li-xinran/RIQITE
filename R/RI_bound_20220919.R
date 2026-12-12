@@ -9,6 +9,7 @@ test_stat <- function(z, y, method.list = list(name = "Wilcoxon")){
   }
 
   if(method.list$name == "Wilcoxon"){
+    n = length(y)
     score = rank_score( n, method.list = method.list )
     stat = sum( score[rank(y, ties.method = "first")[z==1]] )
     return(stat)
@@ -20,6 +21,15 @@ test_stat <- function(z, y, method.list = list(name = "Wilcoxon")){
     stat = sum( score[rank(y, ties.method = "first")[z==1]] )
     return(stat)
   }
+}
+
+# For one assignment and one set of outcomes: a vector with a 1 at each rank
+# that a treated unit holds and 0 elsewhere. whole_sums() adds the scores at
+# the 1s.
+treated_rank_indicator <- function(z, y){
+  out = rep(0, length(y))
+  out[ rank(y, ties.method = "first")[z==1] ] = 1
+  out
 }
 
 pval_imp_both <- function(Z, Y, c, method.list, Z.perm = NULL, iter.max = 10^5){
@@ -37,6 +47,23 @@ pval_imp_both <- function(Z, Y, c, method.list, Z.perm = NULL, iter.max = 10^5){
   }
 
   iter.max = ncol(Z.perm)
+
+  # Wilcoxon and Stephenson scores are whole numbers, so their sums are added
+  # and compared without rounding (whole_numbers.R). The outcomes, and so the ranks, change
+  # with the assignment here.
+  if(has_whole_scores(method.list)){
+    score = whole_scores( n, method.list )
+    treated.ranks = matrix(0, nrow = n, ncol = iter.max)
+    for(iter in 1:iter.max){
+      Z.iter = Z.perm[, iter]
+      Y.imp = Z.iter * Y1.imp + (1-Z.iter) * Y0.imp
+      treated.ranks[, iter] = treated_rank_indicator(Z.iter, Y.imp)
+    }
+    stat.perm = whole_sums( treated.ranks, score )
+    stat.obs = whole_sums( matrix(treated_rank_indicator(Z, Y), ncol = 1), score )
+    return( pval_from_null( stat.perm, stat.obs ) )
+  }
+
   stat.perm = rep(NA, iter.max)
   for(iter in 1:iter.max){
     Z.iter = Z.perm[, iter]
@@ -66,6 +93,21 @@ pval_imp_control <- function(Z, Y, c, method.list, Z.perm = NULL, iter.max = 10^
   }
 
   iter.max = ncol(Z.perm)
+
+  # Wilcoxon and Stephenson scores: sums without rounding, as in
+  # pval_imp_both(). The
+  # outcomes do not change with the assignment here.
+  if(has_whole_scores(method.list)){
+    score = whole_scores( n, method.list )
+    treated.ranks = matrix(0, nrow = n, ncol = iter.max)
+    for(iter in 1:iter.max){
+      treated.ranks[, iter] = treated_rank_indicator(Z.perm[, iter], Y0.imp)
+    }
+    stat.perm = whole_sums( treated.ranks, score )
+    stat.obs = whole_sums( matrix(treated_rank_indicator(Z, Y0.imp), ncol = 1), score )
+    return( pval_from_null( stat.perm, stat.obs ) )
+  }
+
   stat.perm = rep(NA, iter.max)
   for(iter in 1:iter.max){
     Z.iter = Z.perm[, iter]

@@ -70,6 +70,11 @@ assign_CRE <- function(n, m, nperm){
 #'   invariant under treatment assignment).  If null will generate from the
 #'   passed method.list and given n, m.
 #'
+#' @return The statistic for each assignment. For Wilcoxon and Stephenson
+#'   scores, and for scores made with [as_whole()], these are whole
+#'   numbers kept in pieces (see [whole_sums()]). They can be passed on as `stat.null`. For
+#'   other supplied scores they are an ordinary numeric vector.
+#'
 #' @export
 null_dist <- function(n, m, method.list = NULL, score = NULL, nperm = 10^5, Z.perm = NULL){
 
@@ -77,14 +82,20 @@ null_dist <- function(n, m, method.list = NULL, score = NULL, nperm = 10^5, Z.pe
         stop( "Can't calculate canonical null distribution for DIM" )
     }
 
+    # RIQITE's own scores are whole numbers and are added without rounding
+    # (whole_numbers.R).
     if(is.null(score)){
-        score = rank_score( n, method.list )
+        score = default_score( n, method.list )
     }
 
     if(is.null(Z.perm)){
         Z.perm = assign_CRE(n, m, nperm)
     } else {
         stopifnot( is.matrix(Z.perm) )
+    }
+
+    if(is_whole(score)){
+        return( whole_sums(Z.perm, score) )
     }
 
     stat_null = rep(NA, ncol(Z.perm))
@@ -113,9 +124,26 @@ null_dist <- function(n, m, method.list = NULL, score = NULL, nperm = 10^5, Z.pe
 #' @param stat.obs The observed (or hypothesized minimum) value of the
 #'   test statistic to compare the null draws against.
 pval_from_null <- function(stat.null, stat.obs){
-    mean( stat.null >= stat.obs - 1e-9 * max(1, abs(stat.obs)) )
+    # Whole numbers are compared as they are: equal statistics are tied
+    # and no others are.
+    if(is_whole(stat.null)){
+        return( mean( whole_compare(stat.null, stat.obs) >= 0 ) )
+    }
+    tolerance = tie_tolerance(stat.obs)
+    n.doubtful = sum( tolerance_hides_difference(stat.obs - stat.null, tolerance) )
+    if(n.doubtful > 0){
+        warning( n.doubtful, " null statistic(s) are smaller than the ",
+                 "observed statistic by more than rounding can explain, but ",
+                 "by less than ", format(tolerance, digits = 2), ". RIQITE ",
+                 "treats two sums of supplied scores that are this close as ",
+                 "equal, so it included them among the statistics that are ",
+                 "at least as large as the observed one, and the p-value may ",
+                 "be too large. Scores that are whole numbers can be passed ",
+                 "through as_whole(). RIQITE then adds them without rounding ",
+                 "and compares them as they are." )
+    }
+    mean( stat.null >= stat.obs - tolerance )
 }
-
 
 
 #' @title sort the treated units using the "first" method
@@ -133,7 +161,7 @@ min_stat <- function(Z, Y, k, c, method.list = NULL, score = NULL, ind.sort.trea
     n = length(Y)
     m = sum(Z)
     if(is.null(score)){
-        score = rank_score( n, method.list )
+        score = default_score( n, method.list )
     }
 
     # sort the treated units
@@ -147,8 +175,20 @@ min_stat <- function(Z, Y, k, c, method.list = NULL, score = NULL, ind.sort.trea
         xi[ ind.sort.treat[ ( m + 1 - min(m, n-k) ):m ] ] = Inf
     }
 
-    stat.min = sum( score[ rank( Y - Z * xi, ties.method = "first" )[Z==1] ] )
-    stat.min
+    # The ranks of the treated units under the hypothesis.
+    treated.ranks = rank( Y - Z * xi, ties.method = "first" )[Z==1]
+
+    if(is_whole(score)){
+        treated = rep(0, n)
+        treated[treated.ranks] = 1
+        return( whole_sums( matrix(treated, ncol = 1), score ) )
+    }
+
+    # null_dist() adds the scores in the order of the ranks, and the order of
+    # addition can change the last digits of a sum of doubles. Adding in the
+    # same order here makes the observed statistic and the null statistics one
+    # function of the set of treated ranks.
+    stat.min = sum( score[ sort(treated.ranks) ] )
 
     return(stat.min)
 }
@@ -163,9 +203,7 @@ pval_H_k_c <- function(Z, Y, k, c,
     m = sum(Z)
 
     # get score if score is null #
-    if(is.null(score)){
-        score = rank_score( n, method.list )
-    }
+    score = score_for_null( n, method.list, score, stat.null )
 
     # emp null dist #
     if(is.null(stat.null)){
@@ -194,26 +232,50 @@ conf_quant_larger <- function( Z, Y, k.vec = NULL, method.list = NULL, score = N
     m = sum(Z)
 
     # get score if score is null #
-    if(is.null(score)){
-        score = rank_score( n, method.list )
-    }
+    score = score_for_null( n, method.list, score, stat.null )
 
     # emp null dist #
     if(is.null(stat.null)){
         stat.null = null_dist(n, m, score = score, nperm = nperm, Z.perm = Z.perm, method.list = method.list )
-        nperm = length(stat.null)
-    }else{
-        nperm = length(stat.null)
     }
+    nperm = count_stats(stat.null)
+    whole = is_whole(stat.null)
 
     # find threshold such that p-value <= alpha <===> test stat > threshold #
-    thres = sort(stat.null, decreasing = TRUE)[ floor(nperm * alpha) + 1 ]
+    if(whole){
+        thres = stat.null[ whole_order(stat.null, decreasing = TRUE)[ floor(nperm * alpha) + 1 ] ]
+        # Whole numbers need no tolerance.
+        e = 0
+    } else {
+        thres = sort(stat.null, decreasing = TRUE)[ floor(nperm * alpha) + 1 ]
 
-    # Tolerance for floating point ties between stat.min(c) and thres: both
-    # are sums of the same rank scores added in different orders, so a
-    # mathematical tie can land on either side of a strict comparison (see
-    # li-xinran/RIQITE#1 and pval_from_null() above).
-    e = 1e-9 * max(1, abs(thres))
+        # Tolerance for floating point ties between stat.min(c) and thres:
+        # sums of doubles that are mathematically tied can land on either side
+        # of a strict comparison (see li-xinran/RIQITE#1 and pval_from_null()
+        # above).
+        e = tie_tolerance(thres)
+    }
+
+    # Set to TRUE below if a statistic is ever larger than the threshold by
+    # more than rounding can explain and is still treated as equal to it.
+    doubtful = FALSE
+
+    # f > e <==> the statistic is above the threshold <==> p-value <= alpha.
+    # With whole numbers f is 1 above the threshold and -1 at or below
+    # it. It is never 0, so that uniroot() goes to the place where the
+    # statistic crosses the threshold and does not stop inside a run of ties.
+    stat_minus_thres <- function(stat.min){
+        if(whole){
+            if( whole_compare(stat.min, thres) > 0 ){
+                return( 1 )
+            }
+            return( -1 )
+        }
+        if( tolerance_hides_difference(stat.min - thres, e) ){
+            doubtful <<- TRUE
+        }
+        stat.min - thres
+    }
 
     # range of c #
     Y1.max = max(Y[Z==1])
@@ -244,8 +306,8 @@ conf_quant_larger <- function( Z, Y, k.vec = NULL, method.list = NULL, score = N
                 c.max = c.limit[k+1]
             }
             f <- function(c){
-                stat.min = min_stat(Z, Y, k, c, score = score, ind.sort.treat)
-                return(stat.min - thres)
+                stat.min = min_stat(Z, Y, k, c, score = score, ind.sort.treat = ind.sort.treat)
+                return( stat_minus_thres(stat.min) )
             }
             # check whether f(-Inf) = f(c.min) > 0 #
             if( f(c.min) <= e ){
@@ -295,8 +357,8 @@ conf_quant_larger <- function( Z, Y, k.vec = NULL, method.list = NULL, score = N
                 c.max = c.limit[j+1]
             }
             f <- function(c){
-                stat.min = min_stat(Z, Y, k, c, score = score, ind.sort.treat)
-                return(stat.min - thres)
+                stat.min = min_stat(Z, Y, k, c, score = score, ind.sort.treat = ind.sort.treat)
+                return( stat_minus_thres(stat.min) )
             }
             # check whether f(-Inf) = f(c.min) > 0 #
             if( f(c.min) <= e ){
@@ -331,6 +393,17 @@ conf_quant_larger <- function( Z, Y, k.vec = NULL, method.list = NULL, score = N
         c.limit[c.limit > (Y1.max - Y0.min) + tol/2] = Inf
     }
 
+    if(doubtful){
+        warning( "At least one statistic was larger than the threshold ",
+                 "for rejection by more than rounding can explain, but by ",
+                 "less than ", format(e, digits = 2), ". RIQITE treats two ",
+                 "sums of supplied scores that are this close as equal, so ",
+                 "it did not reject there, and a confidence limit may be ",
+                 "less sharp than it should be. Scores that are whole ",
+                 "numbers can be passed through as_whole(). RIQITE then ",
+                 "adds them without rounding and compares them as they are." )
+    }
+
     return( c.limit )
 }
 
@@ -362,7 +435,11 @@ conf_quant_larger <- function( Z, Y, k.vec = NULL, method.list = NULL, score = N
 #'   the Stephenson rank sum statistic with parameter s=10.
 #' @param score An \eqn{n} dimensional transformed ranks, i.e.,
 #'   (phi(1), phi(2), ..., phi(n)), where phi() denotes the rank
-#'   transformation function.
+#'   transformation function. Scores given as ordinary numbers are added
+#'   in doubles, and two statistics within a tolerance of 1e-9 of each other
+#'   count as tied. A warning says when that tolerance may have taken
+#'   different statistics for ties. Whole-number scores given through
+#'   [as_whole()] are added without rounding and need no tolerance.
 #' @param stat.null An vector whose empirical distribution
 #'   approximates the randomization distribution of the rank sum
 #'   statistic.
@@ -402,10 +479,11 @@ pval_quantile <- function(Z, Y, k,
         Z = 1-Z
         Y = -1 * Y
         if(!is.null(stat.null)){
-            if(is.null(score)){
-                score = rank_score( n, method.list )
-            }
-            stat.null = sum(score) - stat.null
+            stat.null = switch_null( stat.null, score, n, method.list )
+        }
+        # Supplied assignments describe the original labels.
+        if(!is.null(Z.perm)){
+            Z.perm = 1 - Z.perm
         }
     }
 
@@ -453,7 +531,11 @@ pval_quantile <- function(Z, Y, k,
 #'   the Stephenson rank sum statistic with parameter s=10.
 #' @param score An \eqn{n} dimensional transformed ranks, i.e.,
 #'   (phi(1), phi(2), ..., phi(n)), where phi() denotes the rank
-#'   transformation function.
+#'   transformation function. Scores given as ordinary numbers are added
+#'   in doubles, and two statistics within a tolerance of 1e-9 of each other
+#'   count as tied. A warning says when that tolerance may have taken
+#'   different statistics for ties. Whole-number scores given through
+#'   [as_whole()] are added without rounding and need no tolerance.
 #' @param stat.null An vector whose empirical distribution
 #'   approximates the randomization distribution of the rank sum
 #'   statistic.  If NULL, this will be calculated internally.
@@ -498,10 +580,11 @@ ci_quantile <- function(Z, Y, k.vec = NULL, alternative = "greater",
         Z = 1-Z
         Y = -1 * Y
         if(!is.null(stat.null)){
-            if(is.null(score)){
-                score = rank_score( n, method.list )
-            }
-            stat.null = sum(score) - stat.null
+            stat.null = switch_null( stat.null, score, n, method.list )
+        }
+        # Supplied assignments describe the original labels.
+        if(!is.null(Z.perm)){
+            Z.perm = 1 - Z.perm
         }
     }
 
