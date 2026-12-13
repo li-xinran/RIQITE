@@ -14,6 +14,12 @@ passed method.list and given n, m.}
 \item{Z.perm}{Matrix of possible treatment assignments.  NULL will generate
 complete rand with nperm combinations.}
 }
+\value{
+The statistic for each assignment. For Wilcoxon and Stephenson
+scores, and for scores made with \code{\link[=as_whole]{as_whole()}}, these are whole
+numbers kept in pieces (see \code{\link[=whole_sums]{whole_sums()}}). They can be passed on as \code{stat.null}. For
+other supplied scores they are an ordinary numeric vector.
+}
 \description{
 Generate the null distribution of the given test statistic for an
 experiment with m treated out of n units.

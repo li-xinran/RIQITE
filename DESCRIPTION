@@ -1,6 +1,6 @@
 Package: RIQITE
 Title: Randomization Inference for Quantiles of Individual Treatment Effects
-Version: 1.0
+Version: 1.0.1
 Authors@R: c( 
     person(given = "Xinran",
            family = "Li",
@@ -31,9 +31,12 @@ Suggests:
      foreign,
      here,
      glue,
-     tidyr
+     tidyr,
+     gmp,
+     lme4,
+     boot
 VignetteBuilder: knitr
 Roxygen: list(markdown = TRUE)
-RoxygenNote: 7.3.3
 Depends:
     R (>= 3.5)
+Config/roxygen2/version: 8.1.0

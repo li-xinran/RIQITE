@@ -45,7 +45,11 @@ the Stephenson rank sum statistic with parameter s=10.}
 
 \item{score}{An \eqn{n} dimensional transformed ranks, i.e.,
 (phi(1), phi(2), ..., phi(n)), where phi() denotes the rank
-transformation function.}
+transformation function. Scores given as ordinary numbers are added
+in doubles, and two statistics within a tolerance of 1e-9 of each other
+count as tied. A warning says when that tolerance may have taken
+different statistics for ties. Whole-number scores given through
+\code{\link[=as_whole]{as_whole()}} are added without rounding and need no tolerance.}
 
 \item{stat.null}{An vector whose empirical distribution
 approximates the randomization distribution of the rank sum
